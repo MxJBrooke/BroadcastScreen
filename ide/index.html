@@ -1289,8 +1289,12 @@ var $builtinmodule = function(name) {
 
     mod.get_weather = new Sk.builtin.func(function(location, date) {
         Sk.builtin.pyCheckArgs("get_weather", arguments, 1, 2);
-        var jsLoc = Sk.ffi.remapToJs(location);
-        var jsDate = (date !== undefined && date !== Sk.builtin.none.none$) ? Sk.ffi.remapToJs(date) : null;
+        var jsLoc = Sk.ffi.remapToJs(location).trim();
+        var jsDate = (date !== undefined && date !== Sk.builtin.none.none$) ? Sk.ffi.remapToJs(date).trim() : null;
+
+        var parts = jsLoc.split(",");
+        var cityQuery = parts[0].trim();
+        var regionFilter = parts.length > 1 ? parts.slice(1).join(",").trim().toLowerCase() : null;
 
         var susp = new Sk.misceval.Suspension();
         susp.resume = function() {
@@ -1300,7 +1304,7 @@ var $builtinmodule = function(name) {
             return Sk.ffi.remapToPy(susp.data["result"]);
         };
 
-        var geoUrl = "https://geocoding-api.open-meteo.com/v1/search?name=" + encodeURIComponent(jsLoc) + "&count=1&format=json";
+        var geoUrl = "https://geocoding-api.open-meteo.com/v1/search?name=" + encodeURIComponent(cityQuery) + "&count=10&language=en&format=json";
 
         susp.data = {
             type: "Sk.promise",
@@ -1315,7 +1319,21 @@ var $builtinmodule = function(name) {
                     if (!geoData.results || geoData.results.length === 0) {
                         throw new Error("Location not found: " + jsLoc);
                     }
-                    var place = geoData.results[0];
+
+                    var candidates = geoData.results;
+                    if (regionFilter) {
+                        var filtered = candidates.filter(function(r) {
+                            var haystack = [r.country, r.country_code, r.admin1].filter(Boolean).join(" ").toLowerCase();
+                            return haystack.indexOf(regionFilter) !== -1;
+                        });
+                        if (filtered.length > 0) candidates = filtered;
+                    }
+
+                    candidates.sort(function(a, b) {
+                        return (b.population || 0) - (a.population || 0);
+                    });
+
+                    var place = candidates[0];
                     var lat = place.latitude;
                     var lon = place.longitude;
                     var resolvedName = place.name + (place.country ? ", " + place.country : "");
@@ -1471,7 +1489,33 @@ window.onload = function(){
     document.documentElement.style.setProperty('--editor-fs', fs + 'px');
 
     setTimeout(fixEditorLayout, 200);
+    loadCodeFromHash();
 };
+// --- Load Code File from URL Hash (#https://...) ---
+function loadCodeFromHash() {
+    const hash = window.location.hash;
+    if (hash && hash.length > 1) {
+        const fileUrl = decodeURIComponent(hash.substring(1).trim());
+        if (fileUrl.startsWith("http://") || fileUrl.startsWith("https://")) {
+            fetch(fileUrl)
+                .then(response => {
+                    if (!response.ok) {
+                        throw new Error("HTTP error " + response.status);
+                    }
+                    return response.text();
+                })
+                .then(codeText => {
+                    editor.setValue(codeText);
+                    setTimeout(fixEditorLayout, 50);
+                })
+                .catch(err => {
+                    console.error("Failed to load code from URL hash:", err);
+                });
+        }
+    }
+}
+
+window.addEventListener('hashchange', loadCodeFromHash);
 
 window.addEventListener('resize', () => { 
     resizeCanvas();
