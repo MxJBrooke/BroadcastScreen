@@ -1282,6 +1282,94 @@ function outf(text) {
     if (text !== "\n") { outBox.innerHTML += escapeHtml(text); }
 }
 
+// --- Custom 'weather' Module for Skulpt ---
+Sk.builtinFiles.files["src/builtin/weather.js"] = `
+var $builtinmodule = function(name) {
+    var mod = {};
+
+    mod.get_weather = new Sk.builtin.func(function(location, date) {
+        Sk.builtin.pyCheckArgs("get_weather", arguments, 1, 2);
+        var jsLoc = Sk.ffi.remapToJs(location);
+        var jsDate = (date !== undefined && date !== Sk.builtin.none.none$) ? Sk.ffi.remapToJs(date) : null;
+
+        var susp = new Sk.misceval.Suspension();
+        susp.resume = function() {
+            if (susp.data["error"]) {
+                throw new Sk.builtin.Exception(susp.data["error"]);
+            }
+            return Sk.ffi.remapToPy(susp.data["result"]);
+        };
+
+        var geoUrl = "https://geocoding-api.open-meteo.com/v1/search?name=" + encodeURIComponent(jsLoc) + "&count=1&format=json";
+
+        susp.data = {
+            type: "Sk.promise",
+            promise: fetch(geoUrl)
+                .then(function(res) {
+                    if (!res.ok || res.status === 0) {
+                        throw new Error("Network/CORS error connecting to Geocoding API (Status: " + res.status + "). Ensure the site is served over http/https.");
+                    }
+                    return res.json();
+                })
+                .then(function(geoData) {
+                    if (!geoData.results || geoData.results.length === 0) {
+                        throw new Error("Location not found: " + jsLoc);
+                    }
+                    var place = geoData.results[0];
+                    var lat = place.latitude;
+                    var lon = place.longitude;
+                    var resolvedName = place.name + (place.country ? ", " + place.country : "");
+
+                    var targetDate = jsDate || new Date().toISOString().split("T")[0];
+                    var todayStr = new Date().toISOString().split("T")[0];
+                    var diffDays = (new Date(todayStr) - new Date(targetDate)) / (1000 * 60 * 60 * 24);
+
+                    var baseUrl = diffDays > 5
+                        ? "https://archive-api.open-meteo.com/v1/archive"
+                        : "https://api.open-meteo.com/v1/forecast";
+
+                    var weatherUrl = baseUrl +
+                        "?latitude=" + lat +
+                        "&longitude=" + lon +
+                        "&start_date=" + encodeURIComponent(targetDate) +
+                        "&end_date=" + encodeURIComponent(targetDate) +
+                        "&daily=temperature_2m_max,temperature_2m_min,rain_sum,precipitation_sum,wind_speed_10m_max" +
+                        "&timezone=auto";
+
+                    return fetch(weatherUrl).then(function(wRes) {
+                        if (!wRes.ok) {
+                            throw new Error("Weather API error (Status: " + wRes.status + "). Check that date is YYYY-MM-DD.");
+                        }
+                        return wRes.json().then(function(wData) {
+                            if (!wData.daily || !wData.daily.time || wData.daily.time.length === 0) {
+                                throw new Error("No weather data available for " + targetDate);
+                            }
+                            return {
+                                result: {
+                                    location: resolvedName,
+                                    date: wData.daily.time[0],
+                                    max_temp: wData.daily.temperature_2m_max[0],
+                                    min_temp: wData.daily.temperature_2m_min[0],
+                                    rain: wData.daily.rain_sum[0],
+                                    precipitation: wData.daily.precipitation_sum[0],
+                                    max_wind: wData.daily.wind_speed_10m_max[0]
+                                }
+                            };
+                        });
+                    });
+                })
+                .catch(function(err) {
+                    return { error: err.message };
+                })
+        };
+
+        return susp;
+    });
+
+    return mod;
+};
+`;
+
 function builtinRead(x) {
     if (Sk.builtinFiles === undefined || Sk.builtinFiles["files"][x] === undefined)
         throw "File not found: '" + x + "'";
